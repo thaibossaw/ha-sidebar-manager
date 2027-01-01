@@ -98,7 +98,8 @@ class SidebarManager:
       frontend storage the native sidebar editor uses. Users of locked
       profiles get these re-applied whenever they change them.
 
-    Which items are hidden is always left to the user.
+    Which items are hidden is always left to the user, and so is the default
+    dashboard if the profile sets none.
     """
 
     def __init__(self, hass: HomeAssistant) -> None:
@@ -328,6 +329,12 @@ class SidebarManager:
         async with self._op_lock:
             users = await self._async_users()
             before = {user.id: self._effective_profile_id(user.id) for user in users}
+            # Saving a profile replaces it, so note its default dashboard first
+            defaults = {
+                user.id: profile.get("default_panel")
+                for user in users
+                if (profile := self._effective_profile(user.id)) is not None
+            }
             mutate()
             await self._async_save()
             for user in users:
@@ -335,9 +342,11 @@ class SidebarManager:
                 new = self._effective_profile_id(user.id)
                 if new is not None:
                     if new != old or new == changed_profile or user.id == force_user:
-                        await self._async_write(user.id, self.profiles[new])
+                        await self._async_write(
+                            user.id, self.profiles[new], defaults.get(user.id)
+                        )
                 elif old is not None or user.id == force_user:
-                    await self._async_reset(user.id)
+                    await self._async_reset(user.id, defaults.get(user.id))
             await self._async_sync_watchers(users)
         self._async_refresh_panels()
 
@@ -404,9 +413,17 @@ class SidebarManager:
         ]
         return order + [p for p in user_order if p not in known]
 
-    async def _async_write(self, user_id: str, profile: dict[str, Any]) -> None:
-        """Write a profile's order and default dashboard to a user store."""
-        default_panel = profile.get("default_panel")
+    async def _async_write(
+        self,
+        user_id: str,
+        profile: dict[str, Any],
+        previous_default: str | None = None,
+    ) -> None:
+        """Write a profile's order and default dashboard to a user store.
+
+        previous_default is the dashboard set by the profile the user had
+        before this change, if any.
+        """
         async with self._user_lock(user_id):
             store = await async_user_store(self.hass, user_id)
             current = store.data.get(USER_DATA_SIDEBAR)
@@ -420,7 +437,12 @@ class SidebarManager:
                         "hiddenPanels": list(sidebar.get("hiddenPanels") or []),
                     },
                 )
-            await self._async_set_default(store, default_panel)
+            if default_panel := profile.get("default_panel"):
+                await self._async_set_default(store, default_panel)
+                return
+            # The user chooses, but doesn't keep one that a profile chose
+            await self._async_clear_default(store, previous_default)
+            await self._async_replace_disabled_default(store, profile)
 
     async def _async_check_default(
         self, user_id: str, profile: dict[str, Any]
@@ -428,15 +450,31 @@ class SidebarManager:
         """Replace a user's default dashboard if the profile disables it."""
         async with self._user_lock(user_id):
             store = await async_user_store(self.hass, user_id)
-            default = (store.data.get(USER_DATA_CORE) or {}).get("default_panel")
-            if not default:
+            await self._async_replace_disabled_default(store, profile)
+
+    async def _async_replace_disabled_default(
+        self, store: Any, profile: dict[str, Any]
+    ) -> None:
+        default = (store.data.get(USER_DATA_CORE) or {}).get("default_panel")
+        if not default:
+            return
+        panels = self.hass.data.get(DATA_PANELS, {})
+        # Pages that never appear in the sidebar are never disabled
+        if (panel := panels.get(default)) is not None:
+            info = panel.to_response()
+            if not info.get("title") or not info.get("show_in_sidebar", True):
                 return
-            panels = self.hass.data.get(DATA_PANELS, {})
-            lovelace = getattr(panels.get("lovelace"), "config", None)
-            if default not in self._essential_panels(
-                profile, bool(lovelace)
-            ) and self._is_disabled(profile, default):
-                await self._async_set_default(store, profile.get("default_panel"))
+        lovelace = getattr(panels.get("lovelace"), "config", None)
+        if default not in self._essential_panels(
+            profile, bool(lovelace)
+        ) and self._is_disabled(profile, default):
+            await self._async_set_default(store, profile.get("default_panel"))
+
+    async def _async_clear_default(self, store: Any, default_panel: str | None) -> None:
+        """Clear a user's default dashboard if it is the given one."""
+        core = store.data.get(USER_DATA_CORE) or {}
+        if default_panel and core.get("default_panel") == default_panel:
+            await self._async_set_default(store, None)
 
     async def _async_set_default(self, store: Any, default_panel: str | None) -> None:
         """Set or clear the default dashboard in a user store."""
@@ -449,8 +487,11 @@ class SidebarManager:
             core.pop("default_panel", None)
         await store.async_set_item(USER_DATA_CORE, core)
 
-    async def _async_reset(self, user_id: str) -> None:
-        """Restore the default order and dashboard, keeping hidden items."""
+    async def _async_reset(self, user_id: str, previous_default: str | None) -> None:
+        """Restore the default order, keeping hidden items.
+
+        The default dashboard is cleared only if the lost profile chose it.
+        """
         async with self._user_lock(user_id):
             store = await async_user_store(self.hass, user_id)
             if (current := store.data.get(USER_DATA_SIDEBAR)) is not None:
@@ -460,7 +501,7 @@ class SidebarManager:
                 )
                 if sidebar != current:
                     await store.async_set_item(USER_DATA_SIDEBAR, sidebar)
-            await self._async_set_default(store, None)
+            await self._async_clear_default(store, previous_default)
 
     # ---- lock enforcement --------------------------------------------------
 

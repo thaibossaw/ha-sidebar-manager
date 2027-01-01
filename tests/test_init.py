@@ -650,3 +650,61 @@ async def test_checks_use_state_at_time_of_change(hass: HomeAssistant, hass_ws_c
     assert isinstance(results[1], ProfileError) and results[1].code == code, results[1]
     assert (pid in manager.profiles) == (first != "delete")
     assert manager.assignments == {}
+
+
+@pytest.mark.parametrize("lock", [False, True])
+async def test_own_default_is_the_users(hass: HomeAssistant, hass_ws_client, hass_read_only_access_token, hass_read_only_user, lock) -> None:
+    """Issue #5: a profile without a default leaves the user's alone."""
+    entry, admin, _ = await _restricted(hass, hass_ws_client, hass_read_only_access_token)
+    uid = hass_read_only_user.id
+    store = await async_user_store(hass, uid)
+    await store.async_set_item("core", {"default_panel": "c"})
+    fields = {"panel_order": list(PANELS), "disabled_panels": [], "lock": lock}
+
+    async def _check(expected: str | None) -> None:
+        await hass.async_block_till_done()
+        assert store.data["core"].get("default_panel") == expected
+
+    pid = await _save(admin, user_ids=[uid], **fields)
+    await _check("c")
+    await store.async_set_item("core", {"default_panel": "b"})
+    await _check("b")
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await _check("b")
+    await _save(admin, profile_id=pid, **fields)
+    await _check("b")
+    await _assign(admin, uid, None)
+    await _check("b")
+    await _assign(admin, uid, pid)
+    await _check("b")
+    await _ws(admin, "profile/delete", profile_id=pid)
+    await _check("b")
+
+    # a profile's own default is applied, and goes when the profile drops it
+    pid = await _save(admin, default_panel="a", user_ids=[uid], **fields)
+    await _check("a")
+    await _save(admin, profile_id=pid, **fields)
+    await _check(None)
+
+    # ... or when the user loses the profile
+    await _save(admin, profile_id=pid, default_panel="a", **fields)
+    await _assign(admin, uid, None)
+    await _check(None)
+
+    # a choice the profile disables is still cleared
+    await store.async_set_item("core", {"default_panel": "c"})
+    await _save(admin, profile_id=pid, user_ids=[uid], **{**fields, "disabled_panels": ["c"]})
+    await _check(None)
+
+
+async def test_default_outside_sidebar_kept(hass: HomeAssistant, hass_ws_client, hass_read_only_access_token, hass_read_only_user) -> None:
+    """Pages the profile editor can't list don't count as new items."""
+    _, admin, _ = await _restricted(hass, hass_ws_client, hass_read_only_access_token)
+    frontend.async_register_built_in_panel(
+        hass, "iframe", frontend_url_path="overview", sidebar_title="Overview", show_in_sidebar=False
+    )
+    uid = hass_read_only_user.id
+    store = await async_user_store(hass, uid)
+    await store.async_set_item("core", {"default_panel": "overview"})
+    await _save(admin, panel_order=list(PANELS), disabled_panels=[], new_items="disable", user_ids=[uid])
+    assert store.data["core"]["default_panel"] == "overview"

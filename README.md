@@ -10,9 +10,9 @@ Home Assistant lets each user reorder and hide their own sidebar items, but an a
 ## Features
 
 - **Profiles** (e.g. *Family*, *Guests*, *Tablet*): set the order of the sidebar and which items are available, then assign users to the profile.
-- **Default dashboard** per profile.
+- **Default dashboard** per profile, or leave it to each user.
 - **Disabled items** don't appear in the user's sidebar or in their sidebar editor. Which of the other items to hide is up to each user.
-- **Lock**: if a user reorders their sidebar or changes their default dashboard, it's reset to their profile.
+- **Lock**: if a user reorders their sidebar, or changes a default dashboard set by the profile, it's reset to their profile.
 - **New items**: dashboards and panels added later can be enabled (shown at the bottom) or disabled.
 - **Default profile** for every user without a profile, including users created later.
 - Changes reach the user's open sessions on every device immediately.
@@ -62,13 +62,14 @@ Pick a profile for each user, or *None (Home Assistant default)*. The change app
 ### Rules
 
 - A user has at most one profile. Users without one get the **default profile**, if there is one.
-- When a user loses their profile (unassigned, or their profile is deleted), they get the default profile. If there's none, every item is available again and Home Assistant's default order and dashboard are restored.
+- When a user loses their profile (unassigned, or their profile is deleted), they get the default profile. If there's none, every item is available again and Home Assistant's default order is restored, and the default dashboard too if the profile had set it.
 - Unticking *Default profile* has the same effect on the users who were getting it as their default.
 - **Hiding is the user's choice.** Profiles never hide or unhide anything. One limit: if a user hides an item, it's then disabled, and they hide or show something else, Home Assistant forgets the first choice.
 - Saving a profile or assigning a user sets their order and default dashboard.
-- **Lock** is applied after the fact: a change to the order or default dashboard is reverted as soon as it's saved. It also applies after a restart; users of unlocked profiles keep their own order.
+- With the default dashboard left to the **user's choice**, profiles don't change what the user picked, unless the profile disables it. A dashboard that a profile had set is cleared when the profile stops setting it.
+- **Lock** is applied after the fact: a change to the order, or to a default dashboard set by the profile, is reverted as soon as it's saved. It also applies after a restart; users of unlocked profiles keep their own order.
 - **New items: disabled** treats every panel that wasn't listed when the profile was saved as new, and disables it for that profile's users.
-- The default dashboard and **Sidebar Manager** can't be disabled. With *Home Assistant default*, the protected dashboard is the system default one (or *Home*). To disable a dashboard, pick another default for the profile.
+- The default dashboard and **Sidebar Manager** can't be disabled. With *User's choice*, the protected dashboard is the system default one (or *Home*). To disable a dashboard, pick another default for the profile.
 - System users (e.g. Supervisor, add-ons) are always ignored.
 
 The fixed bottom items (Settings, Notifications, Profile) can't be changed, same as with the built-in editor. Items marked *admin only* are never shown to non-admin users, whatever you choose.

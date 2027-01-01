@@ -18,22 +18,34 @@ The system MUST NOT add to or remove from the items a user has hidden.
 - **THEN** the item is still hidden
 
 ### Requirement: Profile changes write order and default
-Saving a profile, assigning a user, or a change of a user's effective profile SHALL set the user's item order and default dashboard from the profile.
+Saving a profile, assigning a user, or a change of a user's effective profile SHALL set the user's item order from the profile, and their default dashboard if the profile sets one. If it sets none, the user's own choice MUST be kept unless the profile disables it; a default that their previous profile settings had set SHALL be cleared.
 
 #### Scenario: Assignment
 - **WHEN** a user is assigned to a profile
-- **THEN** their items follow the profile's order and their default dashboard is the profile's
+- **THEN** their items follow the profile's order and, if the profile sets a default dashboard, theirs is the profile's
+
+#### Scenario: Profile without a default
+- **WHEN** a user has chosen a default dashboard and a profile that sets none is saved or assigned to them
+- **THEN** their default dashboard is unchanged
+
+#### Scenario: Profile stops setting a default
+- **WHEN** a profile stops setting the default dashboard a user still has from it
+- **THEN** the user's default dashboard is cleared
 
 #### Scenario: Hidden-by-default panel
 - **WHEN** the profile's order includes a panel Home Assistant hides by default and the user has not shown it
 - **THEN** the panel stays hidden
 
 ### Requirement: Lock enforces order and default only
-For a locked profile, a user's change to item order or default dashboard SHALL be reverted. Hiding and showing items MUST still work.
+For a locked profile, a user's change to item order, or to a default dashboard the profile sets, SHALL be reverted. Hiding and showing items MUST still work.
 
 #### Scenario: Reorder while locked
 - **WHEN** a locked user reorders items
 - **THEN** the profile's order is restored
+
+#### Scenario: Own default while locked
+- **WHEN** the locked profile sets no default dashboard and the user chooses one
+- **THEN** the user's choice is kept, including after a restart
 
 #### Scenario: Hide while locked
 - **WHEN** a locked user hides an item
@@ -58,8 +70,12 @@ Adding, removing or updating panels MUST NOT change any user's sidebar settings.
 - **THEN** their order, hidden items and default dashboard are unchanged
 
 ### Requirement: Losing a profile resets order and default
-A user who no longer has an effective profile SHALL get Home Assistant's default order and default dashboard, keeping their hidden items.
+A user who no longer has an effective profile SHALL get Home Assistant's default order, keeping their hidden items. Their default dashboard SHALL be cleared only if it is the one the lost profile set.
 
 #### Scenario: Unassigned
 - **WHEN** a user with hidden items is unassigned and there is no default profile
-- **THEN** order and default dashboard are reset and the items stay hidden
+- **THEN** order is reset and the items stay hidden
+
+#### Scenario: Own default kept
+- **WHEN** a user chose a default dashboard other than their profile's and loses the profile
+- **THEN** their choice is kept
