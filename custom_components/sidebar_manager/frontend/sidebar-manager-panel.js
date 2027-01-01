@@ -278,6 +278,23 @@ class SidebarManagerPanel extends HTMLElement {
     return draft;
   }
 
+  // The draft lists only panels that exist right now. A saved panel that is
+  // missing (a stopped add-on, say) keeps its state and stays behind the panel
+  // it followed, so that it returns as it was.
+  _withAbsent(draft) {
+    const listed = new Set(draft.items.map((i) => i.url_path));
+    const order = draft.items.map((i) => i.url_path);
+    draft.savedOrder.forEach((path, n) => {
+      if (listed.has(path)) return;
+      order.splice(order.indexOf(draft.savedOrder[n - 1]) + 1, 0, path);
+    });
+    const disabled = [
+      ...draft.items.filter((i) => !i.enabled).map((i) => i.url_path),
+      ...draft.savedDisabled.filter((path) => !listed.has(path)),
+    ];
+    return { panel_order: order, disabled_panels: disabled };
+  }
+
   _draftFrom(id) {
     const p = this._profiles()[id];
     const members = this._users().filter((u) => u.profile_id === id).map((u) => u.id);
@@ -285,6 +302,8 @@ class SidebarManagerPanel extends HTMLElement {
       id,
       name: p.name,
       items: this._buildItems(p.panel_order, p.disabled_panels, p.new_items, p.default_panel),
+      savedOrder: p.panel_order,
+      savedDisabled: p.disabled_panels,
       default: p.default_panel || "",
       lock: p.lock,
       new_items: p.new_items,
@@ -300,6 +319,8 @@ class SidebarManagerPanel extends HTMLElement {
       id: null,
       name: "",
       items: this._buildItems([], [], "enable", ""),
+      savedOrder: [],
+      savedDisabled: [],
       default: "",
       lock: false,
       new_items: "enable",
@@ -390,8 +411,7 @@ class SidebarManagerPanel extends HTMLElement {
     const msg = {
       type: "sidebar_manager/profile/save",
       name: d.name.trim(),
-      panel_order: d.items.map((i) => i.url_path),
-      disabled_panels: d.items.filter((i) => !i.enabled).map((i) => i.url_path),
+      ...this._withAbsent(d),
       default_panel: d.default || null,
       lock: d.lock,
       new_items: d.new_items,
