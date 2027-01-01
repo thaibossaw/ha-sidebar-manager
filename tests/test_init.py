@@ -10,7 +10,7 @@ from homeassistant.const import EVENT_PANELS_UPDATED
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
+from pytest_homeassistant.common import MockConfigEntry, async_capture_events
 
 from custom_components.sidebar_manager.const import DOMAIN, PANEL_URL_PATH, STORAGE_KEY
 from custom_components.sidebar_manager.manager import ProfileError

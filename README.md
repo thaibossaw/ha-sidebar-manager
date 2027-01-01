@@ -126,6 +126,8 @@ On the first visit, complete onboarding, then add **Sidebar Manager** under *Set
 
 ### Tests
 
+Tests run against the latest stable Home Assistant, in Linux (or WSL or a container) with the Python version that release supports, currently 3.14. Use a virtual environment.
+
 ```bash
 pip install -r requirements_test.txt
 pytest
