@@ -29,6 +29,7 @@ const I18N = {
     admin_only_hint: "This profile has non-admin users: admin-only items are never shown to them.",
     default_panel: "Default dashboard",
     default_none: "User's choice",
+    default_missing: "/{path} (missing)",
     default_chip: "default",
     default_always: "The default dashboard and Sidebar Manager are always enabled.",
     lock: "Lock",
@@ -84,6 +85,7 @@ const I18N = {
     admin_only_hint: "Questo profilo ha utenti non amministratori: le voci solo admin non vengono mai mostrate a loro.",
     default_panel: "Dashboard predefinita",
     default_none: "A scelta dell'utente",
+    default_missing: "/{path} (mancante)",
     default_chip: "predefinita",
     default_always: "La dashboard predefinita e Sidebar Manager sono sempre attivi.",
     lock: "Blocca",
@@ -264,6 +266,17 @@ class SidebarManagerPanel extends HTMLElement {
     const panel = defaultPanel || this._hass.systemData?.default_panel || DEFAULT_PANEL;
     if (panel === "lovelace" && !this._allPanels.lovelace?.config) return DEFAULT_PANEL;
     return panel;
+  }
+
+  // The saved default dashboard when no item stands for it: without an option
+  // of its own, the select would show "User's choice" but save the old path.
+  _unlistedDefault(draft) {
+    const path = draft.default;
+    if (!path || draft.items.some((i) => i.url_path === path)) return "";
+    const panel = this._allPanels[path];
+    let label = this._t("default_missing", { path });
+    if (panel) label = panel.title ? this._title(panel) : `/${path}`;
+    return `<option value="${esc(path)}" selected>${esc(label)}</option>`;
   }
 
   // Panels no profile can disable
@@ -713,6 +726,7 @@ class SidebarManagerPanel extends HTMLElement {
             <span>${t("default_panel")}</span>
             <select data-action="default">
               <option value="" ${!d.default ? "selected" : ""}>${t("default_none")}</option>
+              ${this._unlistedDefault(d)}
               ${d.items.map((i) => `<option value="${esc(i.url_path)}" ${i.url_path === d.default ? "selected" : ""}>${esc(i.title)}</option>`).join("")}
             </select>
           </label>
