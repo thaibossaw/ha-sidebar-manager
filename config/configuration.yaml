@@ -1,0 +1,17 @@
+default_config:
+
+frontend:
+  themes: !include_dir_merge_named themes
+
+# /db is the named volume from the shared compose.yaml
+recorder:
+  db_url: sqlite:////db/home-assistant_v2.db
+
+logger:
+  default: info
+  logs:
+    custom_components: debug
+
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml

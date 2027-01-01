@@ -96,6 +96,22 @@ Every command requires an admin user.
 
 ## Development
 
+### Local Home Assistant
+
+This uses the shared `ha-dev-env` Docker setup, expected in a folder next to this repository (set `HA_DEV_ENV` if it is elsewhere).
+
+```sh
+cp .env.example .env
+docker compose up -d       # then open http://localhost:8124
+docker compose logs -f
+docker compose restart     # after changing Python
+docker compose down        # add -v to also delete the database
+```
+
+On the first visit, complete onboarding, then add **Sidebar Manager** under *Settings → Devices & services*. After changing the panel's JavaScript, hard-reload the browser.
+
+### Tests
+
 ```bash
 pip install -r requirements_test.txt
 pytest

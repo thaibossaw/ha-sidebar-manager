@@ -1,0 +1,6 @@
+include:
+  - path:
+      - ${HA_DEV_ENV:-../ha-dev-env}/compose.yaml
+      # Fake cameras; see the overlay for the configuration.yaml entry
+      # - ${HA_DEV_ENV:-../ha-dev-env}/fixtures/mock_camera.yaml
+    project_directory: .

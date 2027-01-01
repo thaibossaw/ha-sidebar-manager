@@ -1,3 +1,15 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Home Assistant writes runtime state into config/; track only our YAML.
+config/*
+!config/configuration.yaml
+!config/automations.yaml
+!config/scripts.yaml
+!config/scenes.yaml
+
+# Empty mount point Docker creates for the mock_camera fixture
+custom_components/mock_camera/
+
+.env
