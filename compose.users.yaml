@@ -1,0 +1,9 @@
+# Users created at startup if missing. The password is the username.
+services:
+  homeassistant:
+    environment:
+      HA_DEV_USERS: |
+        - username: admin
+          admin: true
+        - username: guest
+          admin: false
