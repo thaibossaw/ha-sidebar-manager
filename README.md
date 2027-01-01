@@ -16,6 +16,7 @@ Home Assistant lets each user reorder and hide their own sidebar items, but an a
 - **New items**: dashboards and panels added later can be enabled (shown at the bottom) or disabled.
 - **Default profile** for every user without a profile, including users created later.
 - Changes reach the user's open sessions on every device immediately.
+- **Menu dashboards**: named lists of sidebar items, showing each user's hidden items or the ones you pick.
 - UI in English and Italian.
 
 ## How it works
@@ -59,6 +60,23 @@ Open **Sidebar Manager** in the sidebar (admins only).
 
 Pick a profile for each user, or *None (Home Assistant default)*. The change applies immediately, and the table shows when a user gets the default profile.
 
+### Menu dashboards
+
+A menu is a dashboard that lists sidebar items, with rows that look like the sidebar's. Selecting a row opens the item.
+
+1. *Settings → Dashboards → Add dashboard*, then pick **Sidebar menu** under *Community dashboards*. If it isn't there, reload the browser page.
+2. Give it a name and icon: that's its entry in the sidebar. Add as many menus as you like.
+3. To configure it, open the menu and click the pencil.
+
+- With **Include hidden items** on (the default), each viewer sees the items they have hidden, including those Home Assistant hides by default, in their sidebar order. The default dashboard isn't listed.
+- With it off, you pick the **Items** and drag them into order. Everyone sees the same list, whether or not they've hidden those items.
+
+A menu only lists what the viewer can use: items that are admin only or disabled by their profile are left out. Only admins can add or configure menus.
+
+A menu is itself a new sidebar item, so profiles with **New items: disabled** disable it until you enable it there and save.
+
+Delete your menu dashboards before uninstalling Sidebar Manager, or they will show an error.
+
 ### Rules
 
 - A user has at most one profile. Users without one get the **default profile**, if there is one.
@@ -76,7 +94,7 @@ The fixed bottom items (Settings, Notifications, Profile) can't be changed, same
 
 ## Requirements
 
-Home Assistant **2025.6** or newer.
+Home Assistant **2026.12** or newer.
 
 ## Upgrading from 0.2.x
 

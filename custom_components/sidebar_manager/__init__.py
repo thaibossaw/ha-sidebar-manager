@@ -13,6 +13,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     DOMAIN,
+    MENU_URL,
     PANEL_COMPONENT,
     PANEL_ICON,
     PANEL_TITLE,
@@ -54,12 +55,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         module_url=f"{STATIC_URL}/{PANEL_COMPONENT}.js?v={VERSION}",
         require_admin=True,
     )
+    frontend.add_extra_js_url(hass, MENU_URL)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload Sidebar Manager."""
     frontend.async_remove_panel(hass, PANEL_URL_PATH)
+    frontend.remove_extra_js_url(hass, MENU_URL)
     if (manager := hass.data.pop(DOMAIN, None)) is not None:
         manager.async_unload()
     return True

@@ -11,6 +11,8 @@ PANEL_TITLE: Final = "Sidebar Manager"
 PANEL_ICON: Final = "mdi:menu-open"
 
 STATIC_URL: Final = "/sidebar_manager_static"
+# The menu dashboard, loaded on every page
+MENU_URL: Final = f"{STATIC_URL}/sidebar-manager-menu.js?v={VERSION}"
 
 STORAGE_KEY: Final = DOMAIN
 STORAGE_VERSION: Final = 3

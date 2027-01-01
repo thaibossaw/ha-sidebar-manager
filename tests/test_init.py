@@ -12,7 +12,12 @@ from homeassistant.setup import async_setup_component
 import pytest
 from pytest_homeassistant.common import MockConfigEntry, MockUser, async_capture_events
 
-from custom_components.sidebar_manager.const import DOMAIN, PANEL_URL_PATH, STORAGE_KEY
+from custom_components.sidebar_manager.const import (
+    DOMAIN,
+    MENU_URL,
+    PANEL_URL_PATH,
+    STORAGE_KEY,
+)
 from custom_components.sidebar_manager.manager import ProfileError
 
 ORDER = ["map", "lovelace", "energy"]
@@ -76,6 +81,18 @@ async def test_config_flow(hass: HomeAssistant) -> None:
     await hass.async_block_till_done()
     assert PANEL_URL_PATH in hass.data[DATA_PANELS]
     assert hass.data[DATA_PANELS][PANEL_URL_PATH].require_admin
+
+
+async def test_menu_script_loaded_with_integration(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    urls = hass.data[frontend.DATA_EXTRA_MODULE_URL]
+    assert MENU_URL in urls.urls
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert MENU_URL not in urls.urls
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert MENU_URL in urls.urls
 
 
 async def test_profile_crud(hass: HomeAssistant, hass_ws_client) -> None:
