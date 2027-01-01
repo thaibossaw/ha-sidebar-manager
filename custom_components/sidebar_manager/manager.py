@@ -249,12 +249,13 @@ class SidebarManager:
         users are assigned to the profile, and removed users are unassigned
         only if they are still in it.
         """
+        is_new = profile_id is None
         if profile_id is None:
             profile_id = uuid.uuid4().hex
-        elif profile_id not in self.profiles:
-            raise ProfileError("profile_not_found", f"Unknown profile {profile_id}")
 
         def mutate() -> None:
+            if not is_new:
+                self._require_profile(profile_id)
             if profile["is_default"]:
                 for other in self.profiles.values():
                     other["is_default"] = False
@@ -276,15 +277,13 @@ class SidebarManager:
 
     async def async_delete_profile(self, profile_id: str) -> None:
         """Delete a profile; its users fall back to the default profile."""
-        if (profile := self.profiles.get(profile_id)) is None:
-            raise ProfileError("profile_not_found", f"Unknown profile {profile_id}")
-        if profile["is_default"]:
-            raise ProfileError(
-                "profile_is_default",
-                "The default profile can't be deleted: unset it as default first",
-            )
 
         def mutate() -> None:
+            if self._require_profile(profile_id)["is_default"]:
+                raise ProfileError(
+                    "profile_is_default",
+                    "The default profile can't be deleted: unset it as default first",
+                )
             del self.profiles[profile_id]
             for user_id, assigned in list(self.assignments.items()):
                 if assigned == profile_id:
@@ -294,16 +293,22 @@ class SidebarManager:
 
     async def async_assign(self, user_id: str, profile_id: str | None) -> None:
         """Assign a user to a profile, or remove their assignment."""
-        if profile_id is not None and profile_id not in self.profiles:
-            raise ProfileError("profile_not_found", f"Unknown profile {profile_id}")
 
         def mutate() -> None:
+            if profile_id is not None:
+                self._require_profile(profile_id)
             if profile_id is None:
                 self.assignments.pop(user_id, None)
             else:
                 self.assignments[user_id] = profile_id
 
         await self._async_change(mutate, force_user=user_id)
+
+    def _require_profile(self, profile_id: str) -> dict[str, Any]:
+        """Return a profile, or reject the change if it doesn't exist."""
+        if (profile := self.profiles.get(profile_id)) is None:
+            raise ProfileError("profile_not_found", f"Unknown profile {profile_id}")
+        return profile
 
     async def _async_change(
         self,
@@ -312,6 +317,9 @@ class SidebarManager:
         force_user: str | None = None,
     ) -> None:
         """Apply a change and update every user whose layout it affects.
+
+        mutate runs under the lock, so it must make its checks itself, and
+        raise before changing anything.
 
         A user whose effective profile changed, or whose profile was edited,
         gets the new layout. A user left without a profile gets Home

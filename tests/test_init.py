@@ -1,4 +1,5 @@
 """Tests for Sidebar Manager."""
+import asyncio
 from typing import Any
 from unittest.mock import patch
 
@@ -8,9 +9,11 @@ from homeassistant.components.frontend.storage import async_user_store
 from homeassistant.const import EVENT_PANELS_UPDATED
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
 
 from custom_components.sidebar_manager.const import DOMAIN, PANEL_URL_PATH, STORAGE_KEY
+from custom_components.sidebar_manager.manager import ProfileError
 
 ORDER = ["map", "lovelace", "energy"]
 DISABLED = ["energy"]
@@ -613,3 +616,37 @@ async def test_filter_fails_open(hass: HomeAssistant, hass_ws_client, hass_read_
     with patch.object(hass.data[DOMAIN], "_essential_panels", side_effect=KeyError):
         assert "a" in await _get_panels(user)
     assert "a" not in await _get_panels(user)
+
+
+@pytest.mark.parametrize(
+    ("first", "then", "code"),
+    [
+        ("delete", "assign", "profile_not_found"),
+        ("delete", "save", "profile_not_found"),
+        ("delete", "delete", "profile_not_found"),
+        ("make_default", "delete", "profile_is_default"),
+    ],
+)
+async def test_checks_use_state_at_time_of_change(hass: HomeAssistant, hass_ws_client, hass_read_only_user, first: str, then: str, code: str) -> None:
+    """A change queued behind another is checked against its result."""
+    await _setup(hass)
+    client = await hass_ws_client(hass)
+    pid = await _save(client)
+    manager = hass.data[DOMAIN]
+    profile = dict(manager.profiles[pid])
+    changes = {
+        "delete": lambda: manager.async_delete_profile(pid),
+        "assign": lambda: manager.async_assign(hass_read_only_user.id, pid),
+        "save": lambda: manager.async_save_profile(pid, dict(profile)),
+        "make_default": lambda: manager.async_save_profile(pid, {**profile, "is_default": True}),
+    }
+
+    async with manager._op_lock:
+        tasks = [hass.async_create_task(changes[name]()) for name in (first, then)]
+        await asyncio.sleep(0)
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert not isinstance(results[0], Exception), results[0]
+    assert isinstance(results[1], ProfileError) and results[1].code == code, results[1]
+    assert (pid in manager.profiles) == (first != "delete")
+    assert manager.assignments == {}
