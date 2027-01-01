@@ -137,6 +137,7 @@ class SidebarManagerPanel extends HTMLElement {
     this._confirmDelete = false;
     this._confirmDiscard = null;
     this._dragIdx = null;
+    this._saving = false; // a save request is in flight
     this._bound = false;
   }
 
@@ -376,6 +377,8 @@ class SidebarManagerPanel extends HTMLElement {
   }
 
   async _save() {
+    // A second request for a new profile would create it twice
+    if (this._saving) return;
     const d = this._enableEssential(this._draft);
     this._resetMessages();
     if (!d.name.trim()) {
@@ -396,6 +399,8 @@ class SidebarManagerPanel extends HTMLElement {
       remove_users: [...d.savedUsers].filter((id) => !d.users.has(id)),
     };
     if (d.id) msg.profile_id = d.id;
+    this._saving = true;
+    this._render();
     try {
       const res = await this._hass.callWS(msg);
       await this._reload();
@@ -404,6 +409,8 @@ class SidebarManagerPanel extends HTMLElement {
       this._status = this._t("saved");
     } catch (err) {
       this._error = errMsg(err);
+    } finally {
+      this._saving = false;
     }
     this._render();
   }
@@ -708,7 +715,7 @@ class SidebarManagerPanel extends HTMLElement {
         </div>
 
         <div class="actions">
-          <button class="primary" data-click="save">${t("save")}</button>
+          <button class="primary" data-click="save" ${this._saving ? "disabled" : ""}>${t("save")}</button>
           <span class="status">${this._statusHtml()}</span>
         </div>
       </div>`;
