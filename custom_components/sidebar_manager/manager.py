@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
+import logging
 from typing import Any
 import uuid
 
@@ -27,6 +28,24 @@ from .const import (
     USER_DATA_SIDEBAR,
 )
 from .panels import PanelFilter
+
+_LOGGER = logging.getLogger(__name__)
+
+
+# Users can store any JSON in their frontend settings, so check what is read.
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _strings(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _default_panel(data: dict[str, Any]) -> str | None:
+    value = _mapping(data.get(USER_DATA_CORE)).get("default_panel")
+    return value if isinstance(value, str) else None
 
 
 class ProfileError(Exception):
@@ -150,10 +169,12 @@ class SidebarManager:
             for user in users:
                 if (profile := self._effective_profile(user.id)) is None:
                     continue
-                if profile["lock"]:
-                    await self._async_write(user.id, profile)
-                else:
-                    await self._async_check_default(user.id, profile)
+                await self._async_for_user(
+                    user.id,
+                    self._async_write(user.id, profile)
+                    if profile["lock"]
+                    else self._async_check_default(user.id, profile),
+                )
             await self._async_sync_watchers(users)
         self._async_refresh_panels()
 
@@ -342,11 +363,16 @@ class SidebarManager:
                 new = self._effective_profile_id(user.id)
                 if new is not None:
                     if new != old or new == changed_profile or user.id == force_user:
-                        await self._async_write(
-                            user.id, self.profiles[new], defaults.get(user.id)
+                        await self._async_for_user(
+                            user.id,
+                            self._async_write(
+                                user.id, self.profiles[new], defaults.get(user.id)
+                            ),
                         )
                 elif old is not None or user.id == force_user:
-                    await self._async_reset(user.id, defaults.get(user.id))
+                    await self._async_for_user(
+                        user.id, self._async_reset(user.id, defaults.get(user.id))
+                    )
             await self._async_sync_watchers(users)
         self._async_refresh_panels()
 
@@ -363,8 +389,7 @@ class SidebarManager:
         """Return the panels a profile can never disable."""
         default = profile.get("default_panel")
         if not default and self._system_store is not None:
-            core = self._system_store.data.get(USER_DATA_CORE) or {}
-            default = core.get("default_panel")
+            default = _default_panel(self._system_store.data)
         # Same fallback as the frontend's getDefaultPanelUrlPath
         if not default or (default == "lovelace" and not lovelace_configured):
             default = FALLBACK_PANEL
@@ -397,6 +422,15 @@ class SidebarManager:
 
     # ---- user store --------------------------------------------------------
 
+    async def _async_for_user(
+        self, user_id: str, update: Coroutine[Any, Any, None]
+    ) -> None:
+        """Run a user's update, so that a failure doesn't stop the others."""
+        try:
+            await update
+        except Exception:
+            _LOGGER.exception("Could not update the sidebar of user %s", user_id)
+
     def _user_lock(self, user_id: str) -> asyncio.Lock:
         return self._user_locks.setdefault(user_id, asyncio.Lock())
 
@@ -427,14 +461,14 @@ class SidebarManager:
         async with self._user_lock(user_id):
             store = await async_user_store(self.hass, user_id)
             current = store.data.get(USER_DATA_SIDEBAR)
-            sidebar = current or {}
-            order = self._order(profile, sidebar.get("panelOrder") or [])
+            sidebar = _mapping(current)
+            order = self._order(profile, _strings(sidebar.get("panelOrder")))
             if current is None or sidebar.get("panelOrder") != order:
                 await store.async_set_item(
                     USER_DATA_SIDEBAR,
                     {
                         "panelOrder": order,
-                        "hiddenPanels": list(sidebar.get("hiddenPanels") or []),
+                        "hiddenPanels": _strings(sidebar.get("hiddenPanels")),
                     },
                 )
             if default_panel := profile.get("default_panel"):
@@ -455,7 +489,7 @@ class SidebarManager:
     async def _async_replace_disabled_default(
         self, store: Any, profile: dict[str, Any]
     ) -> None:
-        default = (store.data.get(USER_DATA_CORE) or {}).get("default_panel")
+        default = _default_panel(store.data)
         if not default:
             return
         panels = self.hass.data.get(DATA_PANELS, {})
@@ -472,13 +506,12 @@ class SidebarManager:
 
     async def _async_clear_default(self, store: Any, default_panel: str | None) -> None:
         """Clear a user's default dashboard if it is the given one."""
-        core = store.data.get(USER_DATA_CORE) or {}
-        if default_panel and core.get("default_panel") == default_panel:
+        if default_panel and _default_panel(store.data) == default_panel:
             await self._async_set_default(store, None)
 
     async def _async_set_default(self, store: Any, default_panel: str | None) -> None:
         """Set or clear the default dashboard in a user store."""
-        core = dict(store.data.get(USER_DATA_CORE) or {})
+        core = dict(_mapping(store.data.get(USER_DATA_CORE)))
         if core.get("default_panel") == default_panel:
             return
         if default_panel:
@@ -495,7 +528,7 @@ class SidebarManager:
         async with self._user_lock(user_id):
             store = await async_user_store(self.hass, user_id)
             if (current := store.data.get(USER_DATA_SIDEBAR)) is not None:
-                hidden = list(current.get("hiddenPanels") or [])
+                hidden = _strings(_mapping(current).get("hiddenPanels"))
                 sidebar = (
                     {"panelOrder": [], "hiddenPanels": hidden} if hidden else None
                 )
@@ -516,7 +549,7 @@ class SidebarManager:
         for user_id in set(self._watchers) - wanted:
             self._unwatch(user_id)
         for user_id in wanted - set(self._watchers):
-            await self._async_watch(user_id)
+            await self._async_for_user(user_id, self._async_watch(user_id))
 
     async def _async_watch(self, user_id: str) -> None:
         store = await async_user_store(self.hass, user_id)
@@ -548,9 +581,11 @@ class SidebarManager:
             return
         async with self._op_lock:
             if (profile := self._effective_profile(user_id)) is not None:
-                await self._async_write(user_id, profile)
+                await self._async_for_user(
+                    user_id, self._async_write(user_id, profile)
+                )
                 if profile["lock"] and user_id not in self._watchers:
-                    await self._async_watch(user_id)
+                    await self._async_for_user(user_id, self._async_watch(user_id))
 
     @callback
     def _handle_user_removed(self, event: Event) -> None:

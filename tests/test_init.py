@@ -10,7 +10,7 @@ from homeassistant.const import EVENT_PANELS_UPDATED
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 import pytest
-from pytest_homeassistant.common import MockConfigEntry, async_capture_events
+from pytest_homeassistant.common import MockConfigEntry, MockUser, async_capture_events
 
 from custom_components.sidebar_manager.const import DOMAIN, PANEL_URL_PATH, STORAGE_KEY
 from custom_components.sidebar_manager.manager import ProfileError
@@ -708,3 +708,67 @@ async def test_default_outside_sidebar_kept(hass: HomeAssistant, hass_ws_client,
     await store.async_set_item("core", {"default_panel": "overview"})
     await _save(admin, panel_order=list(PANELS), disabled_panels=[], new_items="disable", user_ids=[uid])
     assert store.data["core"]["default_panel"] == "overview"
+
+
+def _add_users(hass: HomeAssistant) -> list[str]:
+    return [MockUser(name=n).add_to_hass(hass).id for n in ("u1", "u2", "u3")]
+
+
+@pytest.mark.parametrize("lock", [False, True])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("sidebar", "junk"),
+        ("sidebar", {"panelOrder": 5, "hiddenPanels": "b"}),
+        ("sidebar", {"panelOrder": [{}], "hiddenPanels": [[]]}),
+        ("core", "junk"),
+        ("core", {"default_panel": ["a"]}),
+    ],
+)
+async def test_malformed_user_data(hass: HomeAssistant, hass_ws_client, hass_read_only_access_token, hass_read_only_user, key, value, lock) -> None:
+    """Issue #9: users can store anything in their own settings."""
+    entry, admin, user = await _restricted(hass, hass_ws_client, hass_read_only_access_token)
+    uids = [hass_read_only_user.id, *_add_users(hass)]
+
+    async def _send_junk() -> None:
+        await user.send_json_auto_id({"type": "frontend/set_user_data", "key": key, "value": value})
+        assert (await user.receive_json())["success"]
+        await hass.async_block_till_done()
+
+    async def _check_others() -> None:
+        for uid in uids[1:]:
+            data = (await async_user_store(hass, uid)).data
+            assert data["sidebar"]["panelOrder"] == ["a", "b", "c"]
+
+    await _send_junk()
+    pid = await _save(admin, panel_order=list(PANELS), disabled_panels=[], lock=lock, user_ids=uids)
+    await _check_others()
+    await _send_junk()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await _check_others()
+    await _assign(admin, uids[0], None)
+    await _ws(admin, "profile/delete", profile_id=pid)
+
+
+async def test_failed_write_spares_others(hass: HomeAssistant, hass_ws_client, caplog) -> None:
+    entry = await _setup(hass)
+    admin = await hass_ws_client(hass)
+    uids = _add_users(hass)
+    broken = await async_user_store(hass, uids[1])
+    events = async_capture_events(hass, EVENT_PANELS_UPDATED)
+
+    with patch.object(broken, "async_set_item", side_effect=OSError("boom")):
+        await _save(admin, panel_order=ORDER, disabled_panels=[], lock=True, user_ids=uids)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert f"Could not update the sidebar of user {uids[1]}" in caplog.text
+    assert events
+    for uid in (uids[0], uids[2]):
+        store = await async_user_store(hass, uid)
+        assert store.data["sidebar"] == LAYOUT
+        # the lock is watching
+        await store.async_set_item("sidebar", _sidebar("energy", "map", "lovelace"))
+        await hass.async_block_till_done()
+        assert store.data["sidebar"] == LAYOUT

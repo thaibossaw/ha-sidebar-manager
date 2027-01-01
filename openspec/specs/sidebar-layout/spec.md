@@ -62,6 +62,17 @@ At startup the system SHALL re-apply order and default dashboard to users of loc
 - **WHEN** a locked user's order differs from the profile at startup
 - **THEN** the profile's order is restored
 
+### Requirement: One user cannot block the others
+A failure to read or update one user's settings MUST be logged and MUST NOT stop other users' updates or the integration's startup. A stored value of an unexpected type SHALL be treated as not set.
+
+#### Scenario: Malformed setting
+- **WHEN** a user has stored a value that is not a sidebar setting and their profile is saved or Home Assistant restarts
+- **THEN** the integration loads and every user gets their profile
+
+#### Scenario: Update fails
+- **WHEN** one user's settings cannot be written
+- **THEN** the error is logged and the other users are updated
+
 ### Requirement: Panel changes do not write user settings
 Adding, removing or updating panels MUST NOT change any user's sidebar settings.
 
