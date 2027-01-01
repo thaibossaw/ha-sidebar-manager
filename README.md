@@ -88,11 +88,11 @@ Every command requires an admin user.
 | Command | Fields | Result |
 |---|---|---|
 | `sidebar_manager/profiles` | | `profiles`, `assignments`, `default_profile_id`, `users` (with `profile_id`, `effective_profile_id` and `source`: `assigned` / `default` / `none`) |
-| `sidebar_manager/profile/save` | `profile_id?`, `name`, `panel_order`, `hidden_panels`, `default_panel?`, `lock?`, `new_items?` (`show`/`hide`), `is_default?`, `user_ids?` | `{"profile_id": ...}` |
+| `sidebar_manager/profile/save` | `profile_id?`, `name`, `panel_order`, `hidden_panels`, `default_panel?`, `lock?`, `new_items?` (`show`/`hide`), `is_default?`, `user_ids?`, `add_users?`, `remove_users?` | `{"profile_id": ...}` |
 | `sidebar_manager/profile/delete` | `profile_id` | |
 | `sidebar_manager/assign` | `user_id`, `profile_id` (`null` to remove) | |
 
-`profile/save` creates a profile when `profile_id` is missing, otherwise it replaces it (omitted optional fields take their defaults). With `user_ids`, exactly those users are assigned to the profile. `panel_order` should list every sidebar panel, because with `new_items: hide` any panel not in `panel_order` or `hidden_panels` is treated as new.
+`profile/save` creates a profile when `profile_id` is missing, otherwise it replaces it (omitted optional fields take their defaults). With `user_ids`, exactly those users are assigned to the profile. To change the members without overwriting assignments made since you read them, use `add_users` and `remove_users` instead: added users are assigned to the profile (moving them from any other), removed users are unassigned only if they are still in it, and everyone else stays as they are. Neither can be combined with `user_ids`, and a user can't be in both (`invalid_users`). `panel_order` should list every sidebar panel, because with `new_items: hide` any panel not in `panel_order` or `hidden_panels` is treated as new.
 
 ## Development
 

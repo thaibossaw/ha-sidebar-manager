@@ -269,6 +269,7 @@ class SidebarManagerPanel extends HTMLElement {
 
   _draftFrom(id) {
     const p = this._profiles()[id];
+    const members = this._users().filter((u) => u.profile_id === id).map((u) => u.id);
     return this._showDefault({
       id,
       name: p.name,
@@ -277,7 +278,9 @@ class SidebarManagerPanel extends HTMLElement {
       lock: p.lock,
       new_items: p.new_items,
       is_default: p.is_default,
-      users: new Set(this._users().filter((u) => u.profile_id === id).map((u) => u.id)),
+      users: new Set(members),
+      // Saving sends only the difference between users and savedUsers
+      savedUsers: new Set(members),
     });
   }
 
@@ -291,6 +294,7 @@ class SidebarManagerPanel extends HTMLElement {
       new_items: "show",
       is_default: false,
       users: new Set(),
+      savedUsers: new Set(),
     });
   }
 
@@ -342,6 +346,7 @@ class SidebarManagerPanel extends HTMLElement {
         items: src.items.map((i) => ({ ...i })),
         is_default: false,
         users: new Set(),
+        savedUsers: new Set(),
       };
       this._dirty = true;
     });
@@ -378,7 +383,8 @@ class SidebarManagerPanel extends HTMLElement {
       lock: d.lock,
       new_items: d.new_items,
       is_default: d.is_default,
-      user_ids: [...d.users],
+      add_users: [...d.users].filter((id) => !d.savedUsers.has(id)),
+      remove_users: [...d.savedUsers].filter((id) => !d.users.has(id)),
     };
     if (d.id) msg.profile_id = d.id;
     try {
@@ -423,7 +429,16 @@ class SidebarManagerPanel extends HTMLElement {
     try {
       await this._hass.callWS({ type: "sidebar_manager/assign", user_id: userId, profile_id: profileId || null });
       await this._reload();
-      if (this._draft?.id && !this._dirty) this._draft = this._draftFrom(this._draft.id);
+      const d = this._draft;
+      if (d?.id && !this._dirty) {
+        this._draft = this._draftFrom(d.id);
+      } else if (d) {
+        // Keep the other unsaved edits; this user's assignment is already saved
+        for (const set of [d.users, d.savedUsers]) {
+          if (profileId === d.id) set.add(userId);
+          else set.delete(userId);
+        }
+      }
       this._status = this._t("saved");
     } catch (err) {
       this._error = errMsg(err);

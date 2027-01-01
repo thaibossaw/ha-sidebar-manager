@@ -199,11 +199,17 @@ class SidebarManager:
         profile_id: str | None,
         profile: dict[str, Any],
         user_ids: list[str] | None = None,
+        add_users: list[str] | None = None,
+        remove_users: list[str] | None = None,
     ) -> str:
         """Create or update a profile and apply it to its users.
 
         With user_ids, those users are assigned to the profile (moving them
         from any other profile) and its other users are unassigned.
+
+        add_users and remove_users change the current members instead: added
+        users are assigned to the profile, and removed users are unassigned
+        only if they are still in it.
         """
         if profile_id is None:
             profile_id = uuid.uuid4().hex
@@ -221,6 +227,11 @@ class SidebarManager:
                         del self.assignments[user_id]
                 for user_id in user_ids:
                     self.assignments[user_id] = profile_id
+            for user_id in remove_users or []:
+                if self.assignments.get(user_id) == profile_id:
+                    del self.assignments[user_id]
+            for user_id in add_users or []:
+                self.assignments[user_id] = profile_id
 
         await self._async_change(mutate, changed_profile=profile_id)
         return profile_id

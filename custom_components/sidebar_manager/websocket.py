@@ -65,6 +65,8 @@ async def ws_profiles(hass: HomeAssistant, connection, msg: dict[str, Any]) -> N
         ),
         vol.Optional("is_default", default=False): bool,
         vol.Optional("user_ids"): [str],
+        vol.Optional("add_users"): [str],
+        vol.Optional("remove_users"): [str],
     }
 )
 @websocket_api.require_admin
@@ -77,7 +79,24 @@ async def ws_profile_save(hass: HomeAssistant, connection, msg: dict[str, Any]) 
         connection.send_error(msg["id"], "invalid_name", "The profile name is empty")
         return
     user_ids = msg.get("user_ids")
-    if user_ids is not None and not await _valid_users(hass, connection, msg, user_ids):
+    add_users = msg.get("add_users")
+    remove_users = msg.get("remove_users")
+    if user_ids is not None and (add_users is not None or remove_users is not None):
+        connection.send_error(
+            msg["id"],
+            "invalid_users",
+            "user_ids can't be combined with add_users or remove_users",
+        )
+        return
+    if set(add_users or []) & set(remove_users or []):
+        connection.send_error(
+            msg["id"], "invalid_users", "A user can't be both added and removed"
+        )
+        return
+    # Removed users aren't checked: removing a deleted user is harmless
+    if not await _valid_users(
+        hass, connection, msg, [*(user_ids or []), *(add_users or [])]
+    ):
         return
     profile = {
         "name": name,
@@ -90,7 +109,7 @@ async def ws_profile_save(hass: HomeAssistant, connection, msg: dict[str, Any]) 
     }
     try:
         profile_id = await manager.async_save_profile(
-            msg.get("profile_id"), profile, user_ids
+            msg.get("profile_id"), profile, user_ids, add_users, remove_users
         )
     except ProfileError as err:
         connection.send_error(msg["id"], err.code, str(err))

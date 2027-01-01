@@ -143,6 +143,55 @@ async def test_save_with_user_ids_moves_users(hass: HomeAssistant, hass_ws_clien
     assert res["error"]["code"] == "user_not_found"
 
 
+async def test_save_with_add_and_remove_users(hass: HomeAssistant, hass_ws_client, hass_admin_user, hass_read_only_user) -> None:
+    await _setup(hass)
+    client = await hass_ws_client(hass)
+    admin, ro = hass_admin_user.id, hass_read_only_user.id
+    a = await _save(client, name="A", add_users=[admin])
+
+    # a member assigned elsewhere since the profile was read is kept
+    await _assign(client, ro, a)
+    await _save(client, profile_id=a, name="A", add_users=[], remove_users=[])
+    assert (await _state(client))["assignments"] == {admin: a, ro: a}
+
+    # adding moves a user from another profile
+    b = await _save(client, name="B", panel_order=["lovelace"], hidden_panels=[], add_users=[ro])
+    assert (await _state(client))["assignments"] == {admin: a, ro: b}
+
+    # removing a user who has moved away leaves them where they are
+    await _save(client, profile_id=a, name="A", remove_users=[ro])
+    assert (await _state(client))["assignments"] == {admin: a, ro: b}
+
+    # removing a current member resets their sidebar when there's no default
+    await _save(client, profile_id=b, name="B", remove_users=[ro, "deleted-user"])
+    assert (await _state(client))["assignments"] == {admin: a}
+    assert (await async_user_store(hass, ro)).data["sidebar"] is None
+
+    # ... and gives them the default profile when there is one
+    default = await _save(client, name="Default", panel_order=["energy"], hidden_panels=[], is_default=True)
+    await _save(client, profile_id=a, name="A", remove_users=[admin])
+    assert _user_state(await _state(client), admin)["effective_profile_id"] == default
+    assert (await async_user_store(hass, admin)).data["sidebar"] == {"panelOrder": ["energy"], "hiddenPanels": []}
+
+
+async def test_save_rejects_invalid_user_changes(hass: HomeAssistant, hass_ws_client, hass_admin_user, hass_read_only_user) -> None:
+    await _setup(hass)
+    client = await hass_ws_client(hass)
+    admin, ro = hass_admin_user.id, hass_read_only_user.id
+    a = await _save(client, name="A", user_ids=[admin])
+    before = await _state(client)
+
+    for fields, code in (
+        ({"user_ids": [ro], "add_users": []}, "invalid_users"),
+        ({"user_ids": [], "remove_users": [admin]}, "invalid_users"),
+        ({"add_users": [ro], "remove_users": [ro]}, "invalid_users"),
+        ({"add_users": [ro, "nope"], "remove_users": [admin]}, "user_not_found"),
+    ):
+        res = await _ws(client, "profile/save", profile_id=a, name="Changed", panel_order=[], hidden_panels=[], **fields)
+        assert res["error"]["code"] == code, fields
+        assert await _state(client) == before, fields
+
+
 async def test_profile_update_applies_to_all_users(hass: HomeAssistant, hass_ws_client, hass_admin_user, hass_read_only_user) -> None:
     await _setup(hass)
     client = await hass_ws_client(hass)
