@@ -139,6 +139,7 @@ class SidebarManagerPanel extends HTMLElement {
     this._dragIdx = null;
     this._saving = false; // a save request is in flight
     this._bound = false;
+    this._pendingFocus = null; // to restore once its control is usable again
   }
 
   set hass(hass) {
@@ -585,6 +586,34 @@ class SidebarManagerPanel extends HTMLElement {
     });
   }
 
+  // ---- focus --------------------------------------------------------------
+
+  // Rendering replaces every element, so a control is recognised by what it
+  // does and what it acts on. Items go by panel, as their position changes.
+  _focusKey(el) {
+    const kind = el?.dataset.click || el?.dataset.action;
+    if (!kind) return null;
+    const { id, tab, user } = el.dataset;
+    const ref = el.closest(".item")?.dataset.path ?? id ?? tab ?? user ?? (kind === "member" ? el.value : "");
+    return { kind, ref };
+  }
+
+  _restoreFocus(key) {
+    if (!key) return;
+    const controls = [...this.shadowRoot.querySelectorAll("[data-click], [data-action]")];
+    const find = (kind) =>
+      controls.find((el) => {
+        const k = this._focusKey(el);
+        return k.kind === kind && k.ref === key.ref;
+      });
+    let el = find(key.kind);
+    // An item moved to either end: stay on it, on the other arrow
+    if (el?.disabled && (key.kind === "up" || key.kind === "down")) el = find(key.kind === "up" ? "down" : "up");
+    // A disabled control (Save, while saving) gets focus back on a later render
+    this._pendingFocus = el?.disabled ? key : null;
+    if (el && !el.disabled) el.focus({ preventScroll: true });
+  }
+
   // ---- rendering ----------------------------------------------------------
 
   _userLabel(u) {
@@ -676,7 +705,7 @@ class SidebarManagerPanel extends HTMLElement {
           ${adminNote ? `<p class="hint warn">${t("admin_only_hint")}</p>` : ""}
           <ul class="list">
             ${d.items.map((i, idx) => `
-              <li class="item ${i.enabled ? "" : "off"}" draggable="true" data-idx="${idx}">
+              <li class="item ${i.enabled ? "" : "off"}" draggable="true" data-idx="${idx}" data-path="${esc(i.url_path)}">
                 <ha-icon class="grip" icon="mdi:drag"></ha-icon>
                 <input type="checkbox" data-action="enabled" data-idx="${idx}" ${i.enabled ? "checked" : ""} ${this._essential(i.url_path, d.default) ? "disabled" : ""} />
                 <ha-icon icon="${esc(i.icon || "mdi:view-dashboard")}"></ha-icon>
@@ -761,6 +790,7 @@ class SidebarManagerPanel extends HTMLElement {
   _render() {
     this._bindEvents();
     const t = (k) => this._t(k);
+    const focused = this._focusKey(this.shadowRoot.activeElement) || this._pendingFocus;
 
     let body;
     if (this._error && !this._data) {
@@ -844,6 +874,7 @@ class SidebarManagerPanel extends HTMLElement {
     this._menu.hass = this._hass;
     this._menu.narrow = this._narrow;
     this.shadowRoot.getElementById("menu").appendChild(this._menu);
+    this._restoreFocus(focused);
   }
 }
 
