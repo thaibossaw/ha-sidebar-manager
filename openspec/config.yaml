@@ -12,12 +12,12 @@ schema: spec-driven
 # Per-artifact rules (optional)
 # Add custom rules for specific artifacts.
 # Example:
-#   rules:
+rules:
 #     proposal:
 #       - Keep proposals under 500 words
 #       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+  tasks:
+    - Do not include versioning or releases as tasks, the user will perform this outside of openspec
 
 # Per-operation guidance (optional)
 # Add advisory guidance for how apply and archive work should be conducted.
