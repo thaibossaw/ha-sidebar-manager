@@ -3,6 +3,7 @@
 const FIXED_PANELS = ["profile", "config", "notfound"];
 const BUILTIN_SORT = { energy: 1, map: 2, logbook: 3, history: 4 };
 const DEFAULT_PANEL = "home";
+const OWN_PANEL = "sidebar-manager";
 
 const I18N = {
   en: {
@@ -23,18 +24,18 @@ const I18N = {
     default_badge: "default",
     locked: "Locked",
     items: "Sidebar items",
-    items_hint: "Drag or use the arrows to reorder. Untick to hide.",
+    items_hint: "Drag or use the arrows to reorder. Untick to disable: users won't see it at all.",
     admin_only: "admin only",
     admin_only_hint: "This profile has non-admin users: admin-only items are never shown to them.",
     default_panel: "Default dashboard",
     default_none: "Home Assistant default",
     default_chip: "default",
-    default_always: "The default dashboard is always shown: Home Assistant doesn't let it be hidden. To hide a dashboard, pick another default.",
+    default_always: "The default dashboard and Sidebar Manager are always enabled.",
     lock: "Lock",
-    lock_hint: "If a user changes their sidebar from their profile page, it's reset to this profile.",
+    lock_hint: "If a user reorders their sidebar or changes their default dashboard, it's reset to this profile. They can still hide items.",
     new_items: "New items",
-    new_items_show: "Show (at the bottom)",
-    new_items_hide: "Hide",
+    new_items_enable: "Enabled (at the bottom)",
+    new_items_disable: "Disabled",
     new_items_hint: "Dashboards and panels added after this profile was saved.",
     is_default: "Default profile",
     is_default_hint: "Applied to every user without a profile, including users created later.",
@@ -78,18 +79,18 @@ const I18N = {
     default_badge: "predefinito",
     locked: "Bloccato",
     items: "Voci della barra laterale",
-    items_hint: "Trascina o usa le frecce per riordinare. Togli la spunta per nascondere.",
+    items_hint: "Trascina o usa le frecce per riordinare. Togli la spunta per disattivare: gli utenti non la vedranno.",
     admin_only: "solo admin",
     admin_only_hint: "Questo profilo ha utenti non amministratori: le voci solo admin non vengono mai mostrate a loro.",
     default_panel: "Dashboard predefinita",
     default_none: "Predefinita di Home Assistant",
     default_chip: "predefinita",
-    default_always: "La dashboard predefinita è sempre visibile: Home Assistant non permette di nasconderla. Per nascondere una dashboard, scegline un'altra come predefinita.",
+    default_always: "La dashboard predefinita e Sidebar Manager sono sempre attivi.",
     lock: "Blocca",
-    lock_hint: "Se un utente modifica la barra laterale dal suo profilo, viene riportata a questo profilo.",
+    lock_hint: "Se un utente riordina la barra laterale o cambia la dashboard predefinita, vengono ripristinate quelle del profilo. Può comunque nascondere le voci.",
     new_items: "Nuove voci",
-    new_items_show: "Mostra (in fondo)",
-    new_items_hide: "Nascondi",
+    new_items_enable: "Attive (in fondo)",
+    new_items_disable: "Disattivate",
     new_items_hint: "Dashboard e pannelli aggiunti dopo il salvataggio del profilo.",
     is_default: "Profilo predefinito",
     is_default_hint: "Si applica a tutti gli utenti senza profilo, anche a quelli creati in futuro.",
@@ -127,6 +128,7 @@ class SidebarManagerPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._data = null; // result of sidebar_manager/profiles
+    this._allPanels = {}; // including those disabled for this admin
     this._tab = "profiles";
     this._draft = null; // profile being edited; id null for a new one
     this._dirty = false;
@@ -168,7 +170,10 @@ class SidebarManagerPanel extends HTMLElement {
 
   async _reload() {
     try {
-      this._data = await this._hass.callWS({ type: "sidebar_manager/profiles" });
+      [this._data, this._allPanels] = await Promise.all([
+        this._hass.callWS({ type: "sidebar_manager/profiles" }),
+        this._hass.callWS({ type: "sidebar_manager/panels" }),
+      ]);
     } catch (err) {
       this._error = errMsg(err);
     }
@@ -199,7 +204,7 @@ class SidebarManagerPanel extends HTMLElement {
   }
 
   _panels() {
-    return Object.values(this._hass.panels).filter(
+    return Object.values(this._allPanels).filter(
       (p) => p.title && p.show_in_sidebar !== false && !FIXED_PANELS.includes(p.url_path)
     );
   }
@@ -226,8 +231,8 @@ class SidebarManagerPanel extends HTMLElement {
   }
 
   // Panels the profile doesn't know yet (added after it was saved) go to the
-  // bottom, visible or hidden according to its "new items" setting.
-  _buildItems(order, hidden, newItems, defaultPanel) {
+  // bottom, enabled or not according to its "new items" setting.
+  _buildItems(order, disabled, newItems, defaultPanel) {
     const def = defaultPanel || DEFAULT_PANEL;
     const panels = this._panels().sort((a, b) => {
       const ia = order.indexOf(a.url_path);
@@ -240,29 +245,33 @@ class SidebarManagerPanel extends HTMLElement {
       return this._defaultSort(a, b, def);
     });
     return panels.map((p) => {
-      const known = order.includes(p.url_path) || hidden.includes(p.url_path);
+      const known = order.includes(p.url_path) || disabled.includes(p.url_path);
       return {
         url_path: p.url_path,
         title: this._title(p),
         icon: p.icon,
         admin: !!p.require_admin,
-        visible: !hidden.includes(p.url_path) && (known || (newItems !== "hide" && p.default_visible !== false)),
+        enabled: !disabled.includes(p.url_path) && (known || newItems !== "disable"),
       };
     });
   }
 
-  // The dashboard Home Assistant opens for the profile's users. Its sidebar
-  // always shows it, even when hidden (same rule as getDefaultPanelUrlPath).
+  // The dashboard Home Assistant opens for the profile's users (same rule as
+  // getDefaultPanelUrlPath).
   _effectiveDefault(defaultPanel) {
     const panel = defaultPanel || this._hass.systemData?.default_panel || DEFAULT_PANEL;
-    if (panel === "lovelace" && !this._hass.panels.lovelace?.config) return DEFAULT_PANEL;
+    if (panel === "lovelace" && !this._allPanels.lovelace?.config) return DEFAULT_PANEL;
     return panel;
   }
 
-  _showDefault(draft) {
-    const def = this._effectiveDefault(draft.default);
+  // Panels no profile can disable
+  _essential(url_path, defaultPanel) {
+    return url_path === OWN_PANEL || url_path === this._effectiveDefault(defaultPanel);
+  }
+
+  _enableEssential(draft) {
     draft.items.forEach((i) => {
-      if (i.url_path === def) i.visible = true;
+      if (this._essential(i.url_path, draft.default)) i.enabled = true;
     });
     return draft;
   }
@@ -270,10 +279,10 @@ class SidebarManagerPanel extends HTMLElement {
   _draftFrom(id) {
     const p = this._profiles()[id];
     const members = this._users().filter((u) => u.profile_id === id).map((u) => u.id);
-    return this._showDefault({
+    return this._enableEssential({
       id,
       name: p.name,
-      items: this._buildItems(p.panel_order, p.hidden_panels, p.new_items, p.default_panel),
+      items: this._buildItems(p.panel_order, p.disabled_panels, p.new_items, p.default_panel),
       default: p.default_panel || "",
       lock: p.lock,
       new_items: p.new_items,
@@ -285,13 +294,13 @@ class SidebarManagerPanel extends HTMLElement {
   }
 
   _newDraft() {
-    return this._showDefault({
+    return this._enableEssential({
       id: null,
       name: "",
-      items: this._buildItems([], [], "show", ""),
+      items: this._buildItems([], [], "enable", ""),
       default: "",
       lock: false,
-      new_items: "show",
+      new_items: "enable",
       is_default: false,
       users: new Set(),
       savedUsers: new Set(),
@@ -367,7 +376,7 @@ class SidebarManagerPanel extends HTMLElement {
   }
 
   async _save() {
-    const d = this._showDefault(this._draft);
+    const d = this._enableEssential(this._draft);
     this._resetMessages();
     if (!d.name.trim()) {
       this._error = this._t("name_required");
@@ -378,7 +387,7 @@ class SidebarManagerPanel extends HTMLElement {
       type: "sidebar_manager/profile/save",
       name: d.name.trim(),
       panel_order: d.items.map((i) => i.url_path),
-      hidden_panels: d.items.filter((i) => !i.visible).map((i) => i.url_path),
+      disabled_panels: d.items.filter((i) => !i.enabled).map((i) => i.url_path),
       default_panel: d.default || null,
       lock: d.lock,
       new_items: d.new_items,
@@ -478,13 +487,13 @@ class SidebarManagerPanel extends HTMLElement {
       const el = ev.target;
       const d = this._draft;
       switch (el.dataset.action) {
-        case "visible":
-          d.items[+el.dataset.idx].visible = el.checked;
+        case "enabled":
+          d.items[+el.dataset.idx].enabled = el.checked;
           this._changed();
           break;
         case "default":
           d.default = el.value;
-          this._showDefault(d);
+          this._enableEssential(d);
           this._changed();
           break;
         case "lock":
@@ -656,13 +665,13 @@ class SidebarManagerPanel extends HTMLElement {
         <div class="card">
           <h2>${t("items")}</h2>
           <p class="hint">${t("items_hint")}</p>
-          ${d.items.some((i) => i.url_path === def) ? `<p class="hint">${t("default_always")}</p>` : ""}
+          <p class="hint">${t("default_always")}</p>
           ${adminNote ? `<p class="hint warn">${t("admin_only_hint")}</p>` : ""}
           <ul class="list">
             ${d.items.map((i, idx) => `
-              <li class="item ${i.visible ? "" : "hidden"}" draggable="true" data-idx="${idx}">
+              <li class="item ${i.enabled ? "" : "off"}" draggable="true" data-idx="${idx}">
                 <ha-icon class="grip" icon="mdi:drag"></ha-icon>
-                <input type="checkbox" data-action="visible" data-idx="${idx}" ${i.visible ? "checked" : ""} ${i.url_path === def ? "disabled" : ""} />
+                <input type="checkbox" data-action="enabled" data-idx="${idx}" ${i.enabled ? "checked" : ""} ${this._essential(i.url_path, d.default) ? "disabled" : ""} />
                 <ha-icon icon="${esc(i.icon || "mdi:view-dashboard")}"></ha-icon>
                 <span class="title">${esc(i.title)}</span>
                 ${i.url_path === def ? `<span class="chip accent">${t("default_chip")}</span>` : ""}
@@ -678,8 +687,8 @@ class SidebarManagerPanel extends HTMLElement {
           <label class="field">
             <span>${t("new_items")}<br /><small class="hint">${t("new_items_hint")}</small></span>
             <select data-action="new_items">
-              <option value="show" ${d.new_items === "show" ? "selected" : ""}>${t("new_items_show")}</option>
-              <option value="hide" ${d.new_items === "hide" ? "selected" : ""}>${t("new_items_hide")}</option>
+              <option value="enable" ${d.new_items === "enable" ? "selected" : ""}>${t("new_items_enable")}</option>
+              <option value="disable" ${d.new_items === "disable" ? "selected" : ""}>${t("new_items_disable")}</option>
             </select>
           </label>
           <label class="check">
@@ -787,7 +796,7 @@ class SidebarManagerPanel extends HTMLElement {
         .list { list-style: none; margin: 0; padding: 0; }
         .item { display: flex; align-items: center; gap: 8px; padding: 6px 4px; border-bottom: 1px solid var(--divider-color); cursor: grab; }
         .item:last-child { border-bottom: none; }
-        .item.hidden .title, .item.hidden > ha-icon:not(.grip) { opacity: 0.45; }
+        .item.off .title, .item.off > ha-icon:not(.grip) { opacity: 0.45; }
         .item.dragging { opacity: 0.4; }
         .grip { color: var(--secondary-text-color); --mdc-icon-size: 20px; }
         .title { flex: 1; min-width: 0; }

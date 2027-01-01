@@ -9,21 +9,24 @@ import uuid
 
 from homeassistant.auth import EVENT_USER_ADDED, EVENT_USER_REMOVED
 from homeassistant.auth.models import User
-from homeassistant.components.frontend import DATA_PANELS
+from homeassistant.components.frontend import DATA_PANELS, storage as frontend_storage
 from homeassistant.components.frontend.storage import async_user_store
 from homeassistant.const import EVENT_PANELS_UPDATED
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
 from .const import (
+    FALLBACK_PANEL,
     FIXED_PANELS,
-    NEW_ITEMS_HIDE,
-    NEW_ITEMS_SHOW,
+    NEW_ITEMS_DISABLE,
+    NEW_ITEMS_ENABLE,
+    PANEL_URL_PATH,
     STORAGE_KEY,
     STORAGE_VERSION,
     USER_DATA_CORE,
     USER_DATA_SIDEBAR,
 )
+from .panels import PanelFilter
 
 
 class ProfileError(Exception):
@@ -35,13 +38,32 @@ class ProfileError(Exception):
 
 
 class SidebarStore(Store[dict[str, Any]]):
-    """Integration store, with migration from the 0.1.0 per-user layouts."""
+    """Integration store, with migration from earlier versions."""
 
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
     ) -> dict[str, Any]:
-        if old_major_version != 1:
+        if old_major_version == 1:
+            old_data = await self._async_migrate_v1(old_data)
+        elif old_major_version != 2:
             raise NotImplementedError
+        # v2 profiles hid items. Locked users couldn't show them again, so
+        # those become disabled; unlocked users keep them hidden themselves.
+        for profile in (old_data.get("profiles") or {}).values():
+            hidden = list(profile.pop("hidden_panels", []))
+            order = profile["panel_order"]
+            # Every listed panel must stay known, so it doesn't count as new
+            profile["panel_order"] = order + [p for p in hidden if p not in order]
+            profile["disabled_panels"] = hidden if profile["lock"] else []
+            profile["new_items"] = (
+                NEW_ITEMS_DISABLE
+                if profile.get("new_items") == "hide"
+                else NEW_ITEMS_ENABLE
+            )
+        return old_data
+
+    async def _async_migrate_v1(self, old_data: dict[str, Any]) -> dict[str, Any]:
+        """Turn the 0.1.0 per-user layouts into v2 profiles."""
         # v1: {"locked": {user_id: {"sidebar": {...}, "default_panel": ...}}}
         # Every locked user becomes a locked profile named after them.
         profiles: dict[str, dict[str, Any]] = {}
@@ -58,7 +80,7 @@ class SidebarStore(Store[dict[str, Any]]):
                 "hidden_panels": list(sidebar.get("hiddenPanels") or []),
                 "default_panel": config.get("default_panel"),
                 "lock": True,
-                "new_items": NEW_ITEMS_SHOW,
+                "new_items": "show",
                 "is_default": False,
             }
             assignments[user_id] = profile_id
@@ -68,12 +90,15 @@ class SidebarStore(Store[dict[str, Any]]):
 class SidebarManager:
     """Manage sidebar profiles and apply them to Home Assistant users.
 
-    A profile's layout is written to the same per-user frontend storage the
-    native "Change the order and hide items from the sidebar" editor uses, so
-    Home Assistant renders it natively and open sessions update live.
     Each user gets their assigned profile, or the default profile if they
-    have none. Users of locked profiles get the layout re-applied whenever
-    it changes.
+    have none. A profile decides two things:
+
+    - which panels are available, by filtering the user's panel list;
+    - the item order and default dashboard, by writing the same per-user
+      frontend storage the native sidebar editor uses. Users of locked
+      profiles get these re-applied whenever they change them.
+
+    Which items are hidden is always left to the user.
     """
 
     def __init__(self, hass: HomeAssistant) -> None:
@@ -82,6 +107,8 @@ class SidebarManager:
         self.profiles: dict[str, dict[str, Any]] = {}
         # user_id -> profile_id
         self.assignments: dict[str, str] = {}
+        self.panel_filter = PanelFilter(hass, self._disabled_panels)
+        self._system_store: Any = None
         self._watchers: dict[str, Callable[[], None]] = {}
         self._user_locks: dict[str, asyncio.Lock] = {}
         self._op_lock = asyncio.Lock()
@@ -107,18 +134,27 @@ class SidebarManager:
         if stale:
             await self._async_save()
 
+        # Not available before Home Assistant had a system default dashboard
+        if system_store := getattr(frontend_storage, "async_system_store", None):
+            self._system_store = await system_store(self.hass)
+
         bus = self.hass.bus
         self._listeners = [
             bus.async_listen(EVENT_USER_ADDED, self._handle_user_added),
             bus.async_listen(EVENT_USER_REMOVED, self._handle_user_removed),
-            bus.async_listen(EVENT_PANELS_UPDATED, self._handle_panels_updated),
         ]
+        self.panel_filter.async_install()
 
         async with self._op_lock:
             for user in users:
-                if (profile := self._effective_profile(user.id)) is not None:
+                if (profile := self._effective_profile(user.id)) is None:
+                    continue
+                if profile["lock"]:
                     await self._async_write(user.id, profile)
+                else:
+                    await self._async_check_default(user.id, profile)
             await self._async_sync_watchers(users)
+        self._async_refresh_panels()
 
     @callback
     def async_unload(self) -> None:
@@ -129,6 +165,8 @@ class SidebarManager:
         for unsub in self._watchers.values():
             unsub()
         self._watchers.clear()
+        self.panel_filter.async_uninstall()
+        self._async_refresh_panels()
 
     async def _async_save(self) -> None:
         await self._store.async_save(
@@ -293,61 +331,128 @@ class SidebarManager:
                 elif old is not None or user.id == force_user:
                     await self._async_reset(user.id)
             await self._async_sync_watchers(users)
+        self._async_refresh_panels()
 
-    # ---- user store --------------------------------------------------------
+    # ---- panel availability ------------------------------------------------
 
-    def _sidebar_panels(self) -> set[str]:
-        """Return the url paths of the panels that can appear in the sidebar."""
+    @callback
+    def _async_refresh_panels(self) -> None:
+        """Make open sessions fetch their panel list again."""
+        self.hass.bus.async_fire(EVENT_PANELS_UPDATED)
+
+    def _essential_panels(
+        self, profile: dict[str, Any], lovelace_configured: bool
+    ) -> set[str]:
+        """Return the panels a profile can never disable."""
+        default = profile.get("default_panel")
+        if not default and self._system_store is not None:
+            core = self._system_store.data.get(USER_DATA_CORE) or {}
+            default = core.get("default_panel")
+        # Same fallback as the frontend's getDefaultPanelUrlPath
+        if not default or (default == "lovelace" and not lovelace_configured):
+            default = FALLBACK_PANEL
+        return {default, PANEL_URL_PATH, *FIXED_PANELS}
+
+    def _is_disabled(self, profile: dict[str, Any], url_path: str) -> bool:
+        """Return whether a profile disables a sidebar panel."""
+        if url_path in profile["disabled_panels"]:
+            return True
+        return (
+            profile["new_items"] == NEW_ITEMS_DISABLE
+            and url_path not in profile["panel_order"]
+        )
+
+    def _disabled_panels(self, user_id: str, panels: dict[str, Any]) -> set[str]:
+        """Return the panels to leave out of a user's panel list."""
+        if (profile := self._effective_profile(user_id)) is None:
+            return set()
+        lovelace = panels.get("lovelace") or {}
+        essential = self._essential_panels(profile, bool(lovelace.get("config")))
         return {
             url_path
-            for url_path, panel in self.hass.data.get(DATA_PANELS, {}).items()
-            if panel.sidebar_title
-            and getattr(panel, "show_in_sidebar", True)
-            and url_path not in FIXED_PANELS
+            for url_path, panel in panels.items()
+            # Pages that never appear in the sidebar are left alone
+            if panel.get("title")
+            and panel.get("show_in_sidebar", True)
+            and url_path not in essential
+            and self._is_disabled(profile, url_path)
         }
 
-    def _layout(self, profile: dict[str, Any]) -> dict[str, list[str]]:
-        """Return the native sidebar settings for a profile.
-
-        The panel editor saves every existing panel in panel_order or
-        hidden_panels, so any other panel is new since the profile was saved.
-        """
-        order = list(profile["panel_order"])
-        hidden = list(profile["hidden_panels"])
-        if profile.get("new_items") == NEW_ITEMS_HIDE:
-            known = set(order) | set(hidden)
-            hidden += sorted(self._sidebar_panels() - known)
-        return {"panelOrder": order, "hiddenPanels": hidden}
+    # ---- user store --------------------------------------------------------
 
     def _user_lock(self, user_id: str) -> asyncio.Lock:
         return self._user_locks.setdefault(user_id, asyncio.Lock())
 
+    def _order(self, profile: dict[str, Any], user_order: list[str]) -> list[str]:
+        """Return a profile's item order, merged with a user's current one."""
+        panels = self.hass.data.get(DATA_PANELS, {})
+        known = set(profile["panel_order"]) | set(profile["disabled_panels"])
+        order = [
+            url_path
+            for url_path in profile["panel_order"]
+            # Listing a hidden-by-default panel would show it
+            if url_path in user_order
+            or getattr(panels.get(url_path), "sidebar_default_visible", True)
+        ]
+        return order + [p for p in user_order if p not in known]
+
     async def _async_write(self, user_id: str, profile: dict[str, Any]) -> None:
-        """Write a profile's layout to a user store, only where it differs."""
-        sidebar = self._layout(profile)
+        """Write a profile's order and default dashboard to a user store."""
         default_panel = profile.get("default_panel")
         async with self._user_lock(user_id):
             store = await async_user_store(self.hass, user_id)
-            if store.data.get(USER_DATA_SIDEBAR) != sidebar:
-                await store.async_set_item(USER_DATA_SIDEBAR, sidebar)
-            core = dict(store.data.get(USER_DATA_CORE) or {})
-            if core.get("default_panel") != default_panel:
-                if default_panel:
-                    core["default_panel"] = default_panel
-                else:
-                    core.pop("default_panel", None)
-                await store.async_set_item(USER_DATA_CORE, core)
+            current = store.data.get(USER_DATA_SIDEBAR)
+            sidebar = current or {}
+            order = self._order(profile, sidebar.get("panelOrder") or [])
+            if current is None or sidebar.get("panelOrder") != order:
+                await store.async_set_item(
+                    USER_DATA_SIDEBAR,
+                    {
+                        "panelOrder": order,
+                        "hiddenPanels": list(sidebar.get("hiddenPanels") or []),
+                    },
+                )
+            await self._async_set_default(store, default_panel)
 
-    async def _async_reset(self, user_id: str) -> None:
-        """Restore Home Assistant's default sidebar for a user."""
+    async def _async_check_default(
+        self, user_id: str, profile: dict[str, Any]
+    ) -> None:
+        """Replace a user's default dashboard if the profile disables it."""
         async with self._user_lock(user_id):
             store = await async_user_store(self.hass, user_id)
-            if store.data.get(USER_DATA_SIDEBAR) is not None:
-                await store.async_set_item(USER_DATA_SIDEBAR, None)
-            core = dict(store.data.get(USER_DATA_CORE) or {})
-            if "default_panel" in core:
-                core.pop("default_panel")
-                await store.async_set_item(USER_DATA_CORE, core)
+            default = (store.data.get(USER_DATA_CORE) or {}).get("default_panel")
+            if not default:
+                return
+            panels = self.hass.data.get(DATA_PANELS, {})
+            lovelace = getattr(panels.get("lovelace"), "config", None)
+            if default not in self._essential_panels(
+                profile, bool(lovelace)
+            ) and self._is_disabled(profile, default):
+                await self._async_set_default(store, profile.get("default_panel"))
+
+    async def _async_set_default(self, store: Any, default_panel: str | None) -> None:
+        """Set or clear the default dashboard in a user store."""
+        core = dict(store.data.get(USER_DATA_CORE) or {})
+        if core.get("default_panel") == default_panel:
+            return
+        if default_panel:
+            core["default_panel"] = default_panel
+        else:
+            core.pop("default_panel", None)
+        await store.async_set_item(USER_DATA_CORE, core)
+
+    async def _async_reset(self, user_id: str) -> None:
+        """Restore the default order and dashboard, keeping hidden items."""
+        async with self._user_lock(user_id):
+            store = await async_user_store(self.hass, user_id)
+            if (current := store.data.get(USER_DATA_SIDEBAR)) is not None:
+                hidden = list(current.get("hiddenPanels") or [])
+                sidebar = (
+                    {"panelOrder": [], "hiddenPanels": hidden} if hidden else None
+                )
+                if sidebar != current:
+                    await store.async_set_item(USER_DATA_SIDEBAR, sidebar)
+            await self._async_set_default(store, None)
 
     # ---- lock enforcement --------------------------------------------------
 
@@ -408,16 +513,3 @@ class SidebarManager:
             self._user_locks.pop(user_id, None)
             if self.assignments.pop(user_id, None) is not None:
                 await self._async_save()
-
-    @callback
-    def _handle_panels_updated(self, event: Event) -> None:
-        if any(p.get("new_items") == NEW_ITEMS_HIDE for p in self.profiles.values()):
-            self.hass.async_create_task(self._async_panels_updated())
-
-    async def _async_panels_updated(self) -> None:
-        """Keep panels added after a profile was saved hidden, if asked to."""
-        async with self._op_lock:
-            for user in await self._async_users():
-                profile = self._effective_profile(user.id)
-                if profile is not None and profile.get("new_items") == NEW_ITEMS_HIDE:
-                    await self._async_write(user.id, profile)

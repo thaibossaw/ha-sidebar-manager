@@ -12,13 +12,15 @@ except ImportError:  # pragma: no cover
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
-from .const import DOMAIN, NEW_ITEMS_HIDE, NEW_ITEMS_SHOW
+from .const import DOMAIN, NEW_ITEMS_DISABLE, NEW_ITEMS_ENABLE
 from .manager import ProfileError, SidebarManager
+from .panels import async_send_all_panels
 
 
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
     """Register websocket commands."""
+    websocket_api.async_register_command(hass, ws_panels)
     websocket_api.async_register_command(hass, ws_profiles)
     websocket_api.async_register_command(hass, ws_profile_save)
     websocket_api.async_register_command(hass, ws_profile_delete)
@@ -41,6 +43,16 @@ async def _valid_users(hass: HomeAssistant, connection, msg, user_ids: list[str]
     return True
 
 
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/panels"})
+@websocket_api.require_admin
+@callback
+def ws_panels(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
+    """Return every panel, including those disabled for the admin asking."""
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    async_send_all_panels(hass, connection, msg["id"], manager.panel_filter)
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/profiles"})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -57,11 +69,11 @@ async def ws_profiles(hass: HomeAssistant, connection, msg: dict[str, Any]) -> N
         vol.Optional("profile_id"): str,
         vol.Required("name"): str,
         vol.Required("panel_order"): [str],
-        vol.Required("hidden_panels"): [str],
+        vol.Optional("disabled_panels", default=list): [str],
         vol.Optional("default_panel", default=None): vol.Any(str, None),
         vol.Optional("lock", default=False): bool,
-        vol.Optional("new_items", default=NEW_ITEMS_SHOW): vol.In(
-            [NEW_ITEMS_SHOW, NEW_ITEMS_HIDE]
+        vol.Optional("new_items", default=NEW_ITEMS_ENABLE): vol.In(
+            [NEW_ITEMS_ENABLE, NEW_ITEMS_DISABLE]
         ),
         vol.Optional("is_default", default=False): bool,
         vol.Optional("user_ids"): [str],
@@ -101,7 +113,7 @@ async def ws_profile_save(hass: HomeAssistant, connection, msg: dict[str, Any]) 
     profile = {
         "name": name,
         "panel_order": msg["panel_order"],
-        "hidden_panels": msg["hidden_panels"],
+        "disabled_panels": msg["disabled_panels"],
         "default_panel": msg["default_panel"] or None,
         "lock": msg["lock"],
         "new_items": msg["new_items"],
